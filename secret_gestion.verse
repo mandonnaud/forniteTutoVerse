@@ -1,3 +1,6 @@
+# CODE par Adsl Houba - Samuel Mandonnaud
+# https://youtu.be/m474rtGf2ik
+
 using { /Fortnite.com/Devices }
 using { /Fortnite.com/Characters }
 using { /Fortnite.com/Playspaces }
@@ -8,7 +11,7 @@ using { /Verse.org/Verse }
 secret_struct := struct<concrete>:
     @editable BoutonSecret : button_device = button_device{}
     @editable TrackerSecret : tracker_device = tracker_device{}
-    @editable BoutonsAchatSecret : []button_device = array{}
+    @editable SwitchAchatSecret : []switch_device = array{}
     @editable GranterSecret : item_granter_device = item_granter_device{}
     @editable ConditionalCheckSecret : conditional_button_device = conditional_button_device{}
     @editable Name : string = ""
@@ -17,13 +20,18 @@ secret_struct := struct<concrete>:
 MsgSecretDecouvert<localizes>(SecretName : string) : message = "Un joueur a trouvé le secret {SecretName} ! Cherchez bien..."
 MsgAccesRefuseV2<localizes>(SecretName : string) : message = "Accès refusé, secret {SecretName} non découvert"
 MsgDejaDecouvertParToi<localizes>(SecretName : string) : message = "Un joueur est retourné au Secret {SecretName} !"
-MsgInventairePleinV2<localizes> : message = "Votre inventaire est  plein ! Vous ne pouvez pas recevoir cet objet."
+MsgInventairePleinV2<localizes> : message = "Votre inventaire est plein ! Vous ne pouvez pas recevoir cet objet."
 
 secret_handler := class():
     SecretData : secret_struct  # On stocke les données du secret ici
-    Parent : secret_gestion # On garde une référence à ton script principal
+    Parent : secrets_gestion # On garde une référence à ton script principal
 
-    # C'est cette fonction qui sera appelée par le bouton
+    OnSwitchOn(Agent : agent) : void =
+        OnAchatSecret(Agent)
+
+    OnSwitchOff(Agent : agent) : void =
+        OnAchatSecret(Agent)
+
     OnBoutonSecret(Agent : agent) : void =
         if (SecretData.TrackerSecret.GetValue(Agent) >= 1):
             # Ce joueur a deja trouve ce secret
@@ -36,26 +44,32 @@ secret_handler := class():
             spawn { Parent.ExecuteSecretSequence(Agent, SecretData.GranterSecret, SecretData.ConditionalCheckSecret, SecretData.Name) }
             Print("Secret {SecretData.Name} decouvert par un joueur !")
 
+            for (Switch : SecretData.SwitchAchatSecret):
+                Switch.SetState(Agent, true)
+
     OnAchatSecret(Agent : agent) : void =
         if (SecretData.TrackerSecret.GetValue(Agent) >= 1):
             spawn { Parent.GrantItemAndCheck(SecretData.GranterSecret, Agent, SecretData.ConditionalCheckSecret) }
             Print("Objet secret {SecretData.Name} donne au joueur")
+            for (Switch : SecretData.SwitchAchatSecret):
+                Switch.SetState(Agent, true)
         else:
             Parent.HUDRefus.Show(Agent, MsgAccesRefuseV2(SecretData.Name), ?DisplayTime := 3.0)
             Print("Acces refuse - Joueur n'a pas decouvert le Secret {SecretData.Name}")
+            for (Switch : SecretData.SwitchAchatSecret):
+                Switch.SetState(Agent, false)
         
 
 # Gestionnaire des secrets de la map
 # Decouverte INDIVIDUELLE : chaque joueur doit trouver le secret lui-meme
 # Chaque secret = 1 bouton caché + 1 tracker (persistance par joueur) + N boutons boutique + 1 item granter
-secret_gestion := class(creative_device):
+secrets_gestion := class(creative_device):
 
     @editable Secrets : []secret_struct = array{}
 
     # === HUD MESSAGES ===
     @editable HUDGlobal : hud_message_device = hud_message_device{}
     @editable HUDRefus : hud_message_device = hud_message_device{}
-
 
 
     # === FONCTION HELPER POUR GRANTER ET VERIFIER L'INVENTAIRE ===
@@ -88,8 +102,15 @@ secret_gestion := class(creative_device):
             Secret.BoutonSecret.InteractedWithEvent.Subscribe(Handler.OnBoutonSecret)
 
             # Connecter les boutons d'achat des boutiques
-            for (Bouton : Secret.BoutonsAchatSecret):
-                Bouton.InteractedWithEvent.Subscribe(Handler.OnAchatSecret)
+            for (Switch : Secret.SwitchAchatSecret):
+                Switch.TurnedOnEvent.Subscribe(Handler.OnSwitchOn)
+                Switch.TurnedOffEvent.Subscribe(Handler.OnSwitchOff)
+                # on liste les joueurs
+                for (Player : GetPlayspace().GetPlayers()):
+                    if (Secret.TrackerSecret.GetValue(Player) >= 1):
+                        Switch.SetState(Player, true)
+                    else:
+                        Switch.SetState(Player, false)
 
         # Ecouter les nouveaux joueurs pour charger leur persistance
         Playspace := GetPlayspace()
@@ -101,15 +122,21 @@ secret_gestion := class(creative_device):
     OnJoueurRejoint(Joueur : player) : void =
         for (Secret : Secrets):
             Secret.TrackerSecret.Load(Joueur)
+            
+        spawn { OnJoueurRejointSecond(Joueur) }
         Print("Secrets charges pour un nouveau joueur")
-
+    
+    OnJoueurRejointSecond(Joueur : player)<suspends> : void =
+        Sleep(1.0)
+        for (Secret : Secrets):
+            for (Switch : Secret.SwitchAchatSecret):
+                if (Secret.TrackerSecret.GetValue(Joueur) >= 1):
+                    Switch.SetState(Joueur, true)
+                else:
+                    Switch.SetState(Joueur, false)
     
 
     ExecuteSecretSequence(Agent : agent,GranterSecret : item_granter_device,ConditionalCheck : conditional_button_device, Name : string) <suspends> : void =
         Success := GrantItemAndCheck(GranterSecret, Agent, ConditionalCheck)
         if (Success = true):
-            HUDGlobal.Show(MsgSecretDecouvert(Name), ?DisplayTime := 5.0)            
-
-    
-
-    
+            HUDGlobal.Show(MsgSecretDecouvert(Name), ?DisplayTime := 5.0)
