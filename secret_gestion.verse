@@ -1,6 +1,10 @@
 # CODE par Adsl Houba - Samuel Mandonnaud
 # https://youtu.be/m474rtGf2ik
 
+# ! Depuis la vidéo j'ai ajouter la variaible ModificationEnCours 
+# ! Quand le script modifie l'état des boutons d'achat, il déclenche les événements associés
+# ! La variable ModificationEnCours permet d'ignorer les événements créer par les setState
+
 using { /Fortnite.com/Devices }
 using { /Fortnite.com/Characters }
 using { /Fortnite.com/Playspaces }
@@ -22,15 +26,23 @@ MsgAccesRefuseV2<localizes>(SecretName : string) : message = "Accès refusé, se
 MsgDejaDecouvertParToi<localizes>(SecretName : string) : message = "Un joueur est retourné au Secret {SecretName} !"
 MsgInventairePleinV2<localizes> : message = "Votre inventaire est plein ! Vous ne pouvez pas recevoir cet objet."
 
+
+
 secret_handler := class():
     SecretData : secret_struct  # On stocke les données du secret ici
     Parent : secrets_gestion # On garde une référence à ton script principal
 
     OnSwitchOn(Agent : agent) : void =
-        OnAchatSecret(Agent)
+        Print("Bouton d'achat du secret {SecretData.Name} activé par un joueur")
+        # ! Si on est en train de modifier l'état des boutons, on ne fait rien pour éviter les triggers infinis
+        if (Parent.ModificationEnCours = false):
+            OnAchatSecret(Agent)
 
     OnSwitchOff(Agent : agent) : void =
-        OnAchatSecret(Agent)
+        Print("Bouton d'achat du secret {SecretData.Name} désactivé par un joueur")
+        # ! Si on est en train de modifier l'état des boutons, on ne fait rien pour éviter les triggers infinis
+        if (Parent.ModificationEnCours = false):
+            OnAchatSecret(Agent)
 
     OnBoutonSecret(Agent : agent) : void =
         if (SecretData.TrackerSecret.GetValue(Agent) >= 1):
@@ -44,21 +56,32 @@ secret_handler := class():
             spawn { Parent.ExecuteSecretSequence(Agent, SecretData.GranterSecret, SecretData.ConditionalCheckSecret, SecretData.Name) }
             Print("Secret {SecretData.Name} decouvert par un joueur !")
 
+            # ! On signale qu'on est entrain de modifier l'état des boutons d'achat pour éviter les triggers
+            set Parent.ModificationEnCours = true
             for (Switch : SecretData.SwitchAchatSecret):
                 Switch.SetState(Agent, true)
+            set Parent.ModificationEnCours = false
 
     OnAchatSecret(Agent : agent) : void =
         if (SecretData.TrackerSecret.GetValue(Agent) >= 1):
             spawn { Parent.GrantItemAndCheck(SecretData.GranterSecret, Agent, SecretData.ConditionalCheckSecret) }
             Print("Objet secret {SecretData.Name} donne au joueur")
+            
+            # ! On signale qu'on est entrain de modifier l'état des boutons d'achat pour éviter les triggers
+            set Parent.ModificationEnCours = true
             for (Switch : SecretData.SwitchAchatSecret):
                 Switch.SetState(Agent, true)
+            set Parent.ModificationEnCours = false
         else:
             Parent.HUDRefus.Show(Agent, MsgAccesRefuseV2(SecretData.Name), ?DisplayTime := 3.0)
             Print("Acces refuse - Joueur n'a pas decouvert le Secret {SecretData.Name}")
+
+            # ! On signale qu'on est entrain de modifier l'état des boutons d'achat pour éviter les triggers
+            set Parent.ModificationEnCours = true
             for (Switch : SecretData.SwitchAchatSecret):
                 Switch.SetState(Agent, false)
-        
+            set Parent.ModificationEnCours = false
+    
 
 # Gestionnaire des secrets de la map
 # Decouverte INDIVIDUELLE : chaque joueur doit trouver le secret lui-meme
@@ -70,6 +93,8 @@ secrets_gestion := class(creative_device):
     # === HUD MESSAGES ===
     @editable HUDGlobal : hud_message_device = hud_message_device{}
     @editable HUDRefus : hud_message_device = hud_message_device{}
+
+    var ModificationEnCours : logic = false
 
 
     # === FONCTION HELPER POUR GRANTER ET VERIFIER L'INVENTAIRE ===
@@ -103,14 +128,16 @@ secrets_gestion := class(creative_device):
 
             # Connecter les boutons d'achat des boutiques
             for (Switch : Secret.SwitchAchatSecret):
-                Switch.TurnedOnEvent.Subscribe(Handler.OnSwitchOn)
-                Switch.TurnedOffEvent.Subscribe(Handler.OnSwitchOff)
                 # on liste les joueurs
                 for (Player : GetPlayspace().GetPlayers()):
                     if (Secret.TrackerSecret.GetValue(Player) >= 1):
                         Switch.SetState(Player, true)
                     else:
                         Switch.SetState(Player, false)
+                
+                # ! On connecte les événements après avoir mis à jour l'état des boutons pour éviter les triggers 
+                Switch.TurnedOnEvent.Subscribe(Handler.OnSwitchOn)
+                Switch.TurnedOffEvent.Subscribe(Handler.OnSwitchOff)
 
         # Ecouter les nouveaux joueurs pour charger leur persistance
         Playspace := GetPlayspace()
@@ -128,13 +155,16 @@ secrets_gestion := class(creative_device):
     
     OnJoueurRejointSecond(Joueur : player)<suspends> : void =
         Sleep(1.0)
+
+        # ! On signale qu'on est entrain de modifier l'état des boutons d'achat pour éviter les triggers
+        set ModificationEnCours = true
         for (Secret : Secrets):
             for (Switch : Secret.SwitchAchatSecret):
                 if (Secret.TrackerSecret.GetValue(Joueur) >= 1):
                     Switch.SetState(Joueur, true)
                 else:
                     Switch.SetState(Joueur, false)
-    
+        set ModificationEnCours = false
 
     ExecuteSecretSequence(Agent : agent,GranterSecret : item_granter_device,ConditionalCheck : conditional_button_device, Name : string) <suspends> : void =
         Success := GrantItemAndCheck(GranterSecret, Agent, ConditionalCheck)
